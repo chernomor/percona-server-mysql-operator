@@ -94,7 +94,8 @@ func (h *Handler) createBackupHandler(w http.ResponseWriter, req *http.Request) 
 	}
 	g, gCtx := errgroup.WithContext(req.Context())
 
-	xtrabackup := exec.CommandContext(gCtx, "xtrabackup", xtrabackupArgs(string(backupUser), backupPass, &backupConf)...)
+	socket := sharedMySQLSocket(mysql.SharedMountPath)
+	xtrabackup := exec.CommandContext(gCtx, "xtrabackup", xtrabackupArgs(string(backupUser), backupPass, socket, &backupConf)...)
 	xtrabackup.Env = envs(backupConf)
 
 	xbOut, err := xtrabackup.StdoutPipe()
@@ -185,7 +186,7 @@ func (h *Handler) createBackupHandler(w http.ResponseWriter, req *http.Request) 
 			// --safe-slave-backup stops SQL thread but it's not started
 			// if xtrabackup command fails
 			log.Info("starting replication SQL thread")
-			startReplicaSQLThread(req.Context()) // nolint:errcheck
+			startReplicaSQLThread(req.Context(), socket) // nolint:errcheck
 		}
 
 		http.Error(w, "backup failed", http.StatusInternalServerError)
@@ -199,7 +200,15 @@ func (h *Handler) createBackupHandler(w http.ResponseWriter, req *http.Request) 
 	log.Info("Backup finished successfully", "destination", backupConf.Destination, "storage", backupConf.Type)
 }
 
-func xtrabackupArgs(user, pass string, conf *xb.BackupConfig) []string {
+func sharedMySQLSocket(dir string) string {
+	path := filepath.Join(dir, "mysql.sock")
+	if info, err := os.Stat(path); err == nil && info.Mode()&os.ModeSocket != 0 {
+		return path
+	}
+	return ""
+}
+
+func xtrabackupArgs(user, pass, socket string, conf *xb.BackupConfig) []string {
 	args := []string{
 		"--backup",
 		"--stream=xbstream",
@@ -208,6 +217,9 @@ func xtrabackupArgs(user, pass string, conf *xb.BackupConfig) []string {
 		"--target-dir=/backup/",
 		fmt.Sprintf("--user=%s", user),
 		fmt.Sprintf("--password=%s", pass),
+	}
+	if socket != "" {
+		args = append(args, "--socket="+socket)
 	}
 	if conf != nil && conf.ContainerOptions != nil {
 		args = append(args, conf.ContainerOptions.Args.Xtrabackup...)
@@ -257,7 +269,7 @@ func (h *Handler) checkBackupMD5Size(ctx context.Context, cfg *xb.BackupConfig) 
 	return nil
 }
 
-func startReplicaSQLThread(ctx context.Context) error {
+func startReplicaSQLThread(ctx context.Context, socket string) error {
 	log := logf.Log.WithName("startReplicaSQLThread")
 
 	backupUser := apiv1.UserXtraBackup
@@ -268,7 +280,11 @@ func startReplicaSQLThread(ctx context.Context) error {
 	}
 
 	startSQL := "START REPLICA SQL_THREAD"
-	cmd := exec.CommandContext(ctx, "mysql", "-u", string(backupUser), "-p", "-e", startSQL)
+	args := []string{"-u", string(backupUser), "-p", "-e", startSQL}
+	if socket != "" {
+		args = append([]string{"--protocol=socket", "--socket=" + socket}, args...)
+	}
+	cmd := exec.CommandContext(ctx, "mysql", args...)
 	cmd.Stdin = strings.NewReader(backupPass + "\n")
 
 	out, err := cmd.CombinedOutput()

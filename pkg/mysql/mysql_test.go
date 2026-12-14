@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -71,6 +72,20 @@ func TestStatefulSet(t *testing.T) {
 			"percona.com/last-applied-tls":   tlsHash,
 			"percona.com/configuration-hash": configHash,
 		}, sts.Spec.Template.Annotations)
+	})
+
+	t.Run("backup sidecar shares the MySQL socket volume", func(t *testing.T) {
+		cluster := cr.DeepCopy()
+		cluster.Spec.Backup.Enabled = true
+		pod := StatefulSet(cluster, initImage, configHash, tlsHash, secret).Spec.Template.Spec
+		mounts := make(map[string][]corev1.VolumeMount)
+		for _, c := range pod.Containers {
+			mounts[c.Name] = c.VolumeMounts
+		}
+		sharedMount := corev1.VolumeMount{Name: SharedVolumeName, MountPath: SharedMountPath}
+		require.Contains(t, mounts[AppName], sharedMount)
+		sharedMount.ReadOnly = true
+		require.Contains(t, mounts["xtrabackup"], sharedMount)
 	})
 
 	t.Run("termination grace period seconds", func(t *testing.T) {
@@ -481,6 +496,15 @@ func expectedVolumes() []corev1.Volume {
 				Secret: &corev1.SecretVolumeSource{
 					SecretName: "",
 					Optional:   ptr.To(true),
+				},
+			},
+		},
+		{
+			Name: "mysql-shared",
+			VolumeSource: corev1.VolumeSource{
+				HostPath: &corev1.HostPathVolumeSource{
+					Path: "/run/percona-server-db/test-ns/ps-cluster1-mysql",
+					Type: ptr.To(corev1.HostPathDirectoryOrCreate),
 				},
 			},
 		},

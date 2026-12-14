@@ -765,6 +765,11 @@ func backupVolumeMounts(cr *apiv1.PerconaServerMySQL) []corev1.VolumeMount {
 			Name:      "backup-logs",
 			MountPath: BackupLogDir,
 		},
+		{
+			Name:      SharedVolumeName,
+			MountPath: SharedMountPath,
+			ReadOnly:  true,
+		},
 	}
 
 	if cr.CompareVersion("0.11.0") >= 0 {
